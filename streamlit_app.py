@@ -3,9 +3,29 @@
 import os
 import requests
 import streamlit as st
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 # ── Config ─────────────────────────────────────────────────────────────────────
 API_BASE = os.getenv("API_BASE_URL", "http://localhost:8001/api/v1")
+
+# Render answers 429 while a sleeping free backend wakes up. Wait and try again.
+# Only 429 is retried: that request never reached the backend, so nothing runs twice.
+api = requests.Session()
+api.mount(
+    "https://",
+    HTTPAdapter(
+        max_retries=Retry(
+            total=4,
+            connect=0,
+            read=0,
+            status_forcelist=[429],
+            allowed_methods=None,
+            backoff_factor=5,
+            raise_on_status=False,
+        )
+    ),
+)
 
 st.set_page_config(
     page_title="Document Q&A Assistant",
@@ -26,7 +46,7 @@ if "uploaded_docs" not in st.session_state:
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 def upload_document(file) -> dict:
-    response = requests.post(
+    response = api.post(
         f"{API_BASE}/upload",
         files={"file": (file.name, file.getvalue(), file.type)},
         timeout=300,
@@ -36,7 +56,7 @@ def upload_document(file) -> dict:
 
 
 def query_documents(question: str, session_id: str, top_k: int) -> dict:
-    response = requests.post(
+    response = api.post(
         f"{API_BASE}/query",
         json={"question": question, "session_id": session_id, "top_k": top_k},
         timeout=180,
@@ -46,20 +66,20 @@ def query_documents(question: str, session_id: str, top_k: int) -> dict:
 
 
 def list_documents() -> list:
-    response = requests.get(f"{API_BASE}/documents", timeout=10)
+    response = api.get(f"{API_BASE}/documents", timeout=10)
     response.raise_for_status()
     return response.json()
 
 
 def delete_document(doc_id: str) -> dict:
-    response = requests.delete(f"{API_BASE}/documents/{doc_id}", timeout=60)
+    response = api.delete(f"{API_BASE}/documents/{doc_id}", timeout=60)
     response.raise_for_status()
     return response.json()
 
 
 def health_check() -> bool:
     try:
-        r = requests.get(f"{API_BASE}/health", timeout=5)
+        r = api.get(f"{API_BASE}/health", timeout=90)
         return r.status_code == 200
     except Exception:
         return False
@@ -71,7 +91,9 @@ with st.sidebar:
     st.markdown("---")
 
     # API status
-    if health_check():
+    with st.spinner("Waking up the API, this can take about a minute..."):
+        api_ok = health_check()
+    if api_ok:
         st.success("✅ API connected")
     else:
         st.error("❌ API unreachable — is the backend running?")
